@@ -25,7 +25,7 @@ const median = xs => { const s = [...xs].sort((a, b) => a - b); const m = s.leng
 function detectRecurring(transactions) {
   const groups = new Map();
   for (const t of transactions) {
-    if (t.excluded || t.amount_cents <= 0 || !t.merchant_key) continue;
+    if (t.excluded || t.amount_cents <= 0 || !t.merchant_key || t.origin === 'bill') continue; // bills you set up are already known
     if (!groups.has(t.merchant_key)) groups.set(t.merchant_key, []);
     groups.get(t.merchant_key).push(t);
   }

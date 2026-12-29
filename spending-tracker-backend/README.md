@@ -184,6 +184,17 @@ with their totals, biggest first (e.g. Grocery → No Frills $30, Metro $15.25).
 
 ---
 
+## Spending from any bank
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/api/imports/preview` | `{filename, content_base64, flip?}` reads a CSV/OFX/QFX file, saves nothing |
+| POST | `/api/imports` | Same, plus `skip` / `include` line numbers. Saves the transactions |
+| GET / DELETE | `/api/imports`, `/api/imports/:id` | List uploads / undo one |
+| GET | `/api/phone-log` | Your private address for the Shortcuts app, and what the phone sent lately |
+| POST | `/log/<your key>` | Used by the Shortcut: `{amount, merchant}` or `{title, text}` |
+| GET / POST / PATCH / DELETE | `/api/bills` | Repeating bills |
+
 ## Files
 
 ```
@@ -196,6 +207,13 @@ src/categorize.js      the sorting rules above
 src/plaid.js           talking to Plaid (connect, sync)
 src/subscriptions.js   recurring charge detection
 src/ai.js              optional AI sorting
+src/statement-parser.js     reads bank files
+src/imports.js              preview, duplicates, saving
+src/bank-text.js            store names from raw bank text
+src/notification-parser.js  reads purchases out of notifications
+src/phone-log.js            purchases sent by the phone
+src/matching.js             spots the same purchase arriving twice
+src/bills.js                repeating bills
 test/                  automated tests using real sandbox data
 ```
 

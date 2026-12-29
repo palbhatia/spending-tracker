@@ -31,6 +31,9 @@ function AppStack() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="transaction/[id]" options={{ title: 'Transaction', presentation: 'modal' }} />
         <Stack.Screen name="category/[id]" options={{ title: 'Category' }} />
+        <Stack.Screen name="import" options={{ title: 'Upload a statement' }} />
+        <Stack.Screen name="phone-log" options={{ title: 'Log purchases by phone' }} />
+        <Stack.Screen name="bill/[id]" options={{ title: 'Repeating bill' }} />
         <Stack.Screen name="compare" options={{ title: 'Compared with last month' }} />
       </Stack>
     </>

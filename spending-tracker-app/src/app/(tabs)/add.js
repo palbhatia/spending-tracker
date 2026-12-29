@@ -1,7 +1,7 @@
 // Log a cash (or any other) expense by hand.
 import { useCallback, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { api } from '../../lib/api';
 import { radius, space, useColors, useStyles } from '../../lib/theme';
@@ -18,6 +18,7 @@ const METHODS = [
 
 export default function AddExpense() {
   const colors = useColors(); const styles = useStyles(makeStyles);
+  const router = useRouter();
   const [categories, setCategories] = useState([]);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -70,6 +71,11 @@ export default function AddExpense() {
             </Text>
           </Card>
         ) : null}
+
+        <Pressable onPress={() => router.push('/import')} style={({ pressed }) => [styles.upload, pressed && { opacity: 0.6 }]} accessibilityRole="button">
+          <Ionicons name="document-text-outline" size={18} color={colors.primary} />
+          <Text style={styles.uploadText}>Upload a statement instead</Text>
+        </Pressable>
 
         <View style={styles.amountBox}>
           <Text style={styles.dollar}>$</Text>
@@ -130,6 +136,8 @@ function dayLabelSafe(d) {
 
 const makeStyles = colors => StyleSheet.create({
   page: { padding: space.lg, paddingTop: space.xs, paddingBottom: 40 },
+  upload: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', padding: space.sm, marginBottom: space.sm },
+  uploadText: { color: colors.primary, fontWeight: '600', fontSize: 15, marginLeft: 6 },
   amountBox: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.card,
     borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, paddingVertical: space.lg, marginBottom: space.lg,

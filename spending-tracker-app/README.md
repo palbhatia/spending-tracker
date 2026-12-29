@@ -69,6 +69,18 @@ The app finds your Mac's address by itself and talks to the backend on port 8080
 
 ---
 
+## Banks that don't connect (like RBC)
+
+Settings → **Add spending from any bank**:
+
+- **Upload a statement:** a CSV, OFX or QFX file from your bank's website. You check everything before it's saved,
+  repeats are left out, and you can undo an upload. PDF doesn't work yet.
+- **Log purchases by phone:** Apple's Shortcuts app sends each purchase as you pay. The screen has the steps and
+  your private address. Until the server is online, it only works on the same Wi-Fi as your Mac.
+- **Repeating bills:** rent, phone and so on, added on the day they're due.
+
+If the same purchase arrives twice (from your phone and then your bank), it's only counted once.
+
 ## Files
 
 ```
@@ -78,6 +90,10 @@ src/app/(tabs)/add.js            Add an expense
 src/app/(tabs)/subscriptions.js  Recurring
 src/app/(tabs)/settings.js       Settings
 src/app/transaction/[id].js      Fix a transaction
+src/app/import.js                Upload a statement
+src/app/phone-log.js             Log purchases by phone
+src/app/bill/[id].js             Add / edit a repeating bill
+scripts/fix-expo-timeout.js      Keeps the iPhone build from timing out
 src/app/category/[id].js         Add / edit a category
 src/app/compare.js               This month vs last month
 src/app/_layout.js               App frame (tabs + screens on top)

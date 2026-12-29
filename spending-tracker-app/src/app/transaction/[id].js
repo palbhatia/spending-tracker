@@ -4,7 +4,7 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Swit
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { api, txCache } from '../../lib/api';
 import { space, useColors, useStyles } from '../../lib/theme';
-import { EXCLUDED_REASONS, dayLabel, money } from '../../lib/format';
+import { EXCLUDED_REASONS, ORIGINS, dayLabel, money } from '../../lib/format';
 import { confirm, notify } from '../../lib/confirm';
 import { Button, Card, CategoryBubble, ErrorState, Field, Loading, SectionTitle } from '../../components/ui';
 import CategoryPicker from '../../components/CategoryPicker';
@@ -57,7 +57,8 @@ export default function TransactionDetail() {
   if (error) return <ErrorState message={error} />;
   if (!tx || !categories) return <Loading />;
 
-  const isManual = tx.source === 'manual';
+  const isManual = tx.source === 'manual' && tx.origin !== 'statement'; // you can edit or delete these; statement lines stay as the bank wrote them
+  const typedIn = isManual && !tx.origin;           // you entered it by hand, so it always counts
   const categoryChanged = categoryId !== (tx.category?.id ?? null);
 
   async function save() {
@@ -107,7 +108,7 @@ export default function TransactionDetail() {
           <Text style={[styles.amount, tx.amount < 0 && { color: colors.green }]}>{money(tx.amount, tx.currency)}</Text>
           <Text style={styles.meta}>
             {dayLabel(tx.date)}
-            {tx.account ? ` · ${tx.account.name}${tx.account.mask ? ` ••${tx.account.mask}` : ''}` : isManual ? ` · ${tx.payment_method === 'cash' ? 'Cash' : 'Added by you'}` : ''}
+            {tx.account ? ` · ${tx.account.name}${tx.account.mask ? ` ••${tx.account.mask}` : ''}` : tx.source === 'manual' ? ` · ${ORIGINS[tx.origin] || (tx.payment_method === 'cash' ? 'Cash' : 'Added by you')}` : ''}
             {tx.pending ? ' · Pending' : ''}
           </Text>
           {tx.description && tx.description !== tx.label ? <Text style={styles.bankText}>Bank says: {tx.description}</Text> : null}
@@ -115,7 +116,7 @@ export default function TransactionDetail() {
 
         {tx.needs_review ? (
           <Card style={styles.reviewNote}>
-            <Text style={styles.reviewText}>The bank wasn't sure about this one. Is {tx.category?.name} right?</Text>
+            <Text style={styles.reviewText}>{tx.source === 'manual' ? "The app wasn't sure where this goes." : "The bank wasn't sure about this one."} Is {tx.category?.name} right?</Text>
           </Card>
         ) : null}
 
@@ -142,7 +143,7 @@ export default function TransactionDetail() {
         <SectionTitle>Category</SectionTitle>
         <CategoryPicker categories={categories} value={categoryId} onChange={setCategoryId} />
 
-        {categoryChanged && !isManual ? (
+        {categoryChanged && !typedIn ? (
           <Card style={styles.switchRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.switchTitle}>Always use {selectedCat?.name} for {tx.label}</Text>
@@ -152,7 +153,7 @@ export default function TransactionDetail() {
           </Card>
         ) : null}
 
-        {!isManual ? (
+        {!typedIn ? (
           <Card style={[styles.switchRow, { marginTop: space.md }]}>
             <View style={{ flex: 1 }}>
               <Text style={styles.switchTitle}>Count as spending</Text>

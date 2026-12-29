@@ -3,6 +3,7 @@
 const { PlaidClient, PlaidEnvironment } = require('plaid');
 const { makeCategorizer, merchantKey, recategorizeAll, labelFor } = require('./categorize');
 const { transaction } = require('./db');
+const { findSamePurchase } = require('./matching');
 
 function createPlaidClient() {
   const env = (process.env.PLAID_ENV || 'sandbox').toLowerCase();
@@ -123,6 +124,7 @@ async function syncItem(db, plaid, item, { pollDelayMs = 2000, maxPolls = 15 } =
   let categorizer;
 
   const findByPlaidId = db.prepare('SELECT * FROM transactions WHERE plaid_transaction_id = ?');
+  const keepLabel = db.prepare('UPDATE transactions SET custom_label = ? WHERE plaid_transaction_id = ?');
   const insertTx = db.prepare(`
     INSERT INTO transactions (user_id, source, plaid_transaction_id, account_id, date, amount_cents, currency,
       description, merchant_name, merchant_key, logo_url, payment_method, plaid_primary, plaid_detailed,
@@ -136,12 +138,27 @@ async function syncItem(db, plaid, item, { pollDelayMs = 2000, maxPolls = 15 } =
     WHERE id = ?`);
   const deleteTx = db.prepare('DELETE FROM transactions WHERE plaid_transaction_id = ? AND user_id = ?');
 
+  // Purchases the phone logged, or repeating bills, that the bank is now reporting too.
+  // The bank's version is kept and the earlier one is set aside (not deleted) so it isn't counted twice.
+  const setAside = db.prepare(`UPDATE transactions SET excluded = 1, excluded_reason = 'duplicate', excluded_source = 'match', needs_review = 0 WHERE id = ?`);
+  const waiting = db.prepare(`SELECT * FROM transactions WHERE user_id = ? AND origin IN ('phone', 'bill') AND excluded = 0
+    AND amount_cents = ? AND date BETWEEN date(?, '-5 days') AND date(?, '+1 day')`);
+  function takeOver(tx, name) {
+    const rows = waiting.all(userId, tx.amount_cents, tx.date, tx.date).map(r => ({ ...r, name: labelFor(r) }));
+    const match = findSamePurchase({ ...tx, name }, rows);
+    // A bill must match by name; a phone purchase always shows up at the bank, so the amount and day are enough.
+    if (!match || (match.origin === 'bill' && !match.sameStore)) return null;
+    setAside.run(match.id);
+    return match;
+  }
+
   function save(t) {
     const tx = fromPlaid(t);
     const existing = findByPlaidId.get(tx.plaid_transaction_id);
     // When a pending charge posts, Plaid sends it as a new transaction. Carry over
     // anything the user already did to the pending one.
-    const carry = existing || (tx.pending_transaction_id && findByPlaidId.get(tx.pending_transaction_id)) || null;
+    const carry = existing || (tx.pending_transaction_id && findByPlaidId.get(tx.pending_transaction_id))
+      || (tx.amount_cents > 0 && takeOver(tx, labelFor(tx))) || null;
 
     const auto = categorizer.decideCategory(tx);
     const userCat = carry && carry.category_source === 'user';
@@ -163,6 +180,7 @@ async function syncItem(db, plaid, item, { pollDelayMs = 2000, maxPolls = 15 } =
         tx.description, tx.merchant_name, tx.merchant_key, tx.logo_url, tx.plaid_primary, tx.plaid_detailed,
         tx.plaid_confidence, cat.hint_code, cat.category_id, cat.category_source, needsReview, excluded,
         reason, excludedSource, tx.pending, carry?.note ?? null);
+      if (carry?.custom_label) keepLabel.run(carry.custom_label, tx.plaid_transaction_id);
     }
   }
 

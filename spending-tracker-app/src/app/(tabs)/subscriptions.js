@@ -1,6 +1,8 @@
-// Recurring charges the app found. Confirm the real ones, dismiss the rest.
+// Repeating bills you set up, plus recurring charges the app found. Confirm the real ones, dismiss the rest.
 import { useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { api } from '../../lib/api';
 import { useLoad } from '../../lib/useLoad';
 import { space, useColors, useStyles } from '../../lib/theme';
@@ -13,7 +15,12 @@ const FREQ = { weekly: 'every week', biweekly: 'every 2 weeks', monthly: 'every 
 
 export default function Subscriptions() {
   const colors = useColors(); const styles = useStyles(makeStyles);
-  const { data, error, loading, refreshing, refresh, reload, setData } = useLoad(() => api.subscriptions(), []);
+  const router = useRouter();
+  const { data: loaded, error, loading, refreshing, refresh, reload, setData } = useLoad(async () => {
+    const [subs, bills] = await Promise.all([api.subscriptions(), api.bills()]);
+    return { subs, bills };
+  }, []);
+  const data = loaded?.subs, bills = loaded?.bills;
   const [busy, setBusy] = useState(null);
 
   if (loading && !data) return <Loading />;
@@ -22,7 +29,7 @@ export default function Subscriptions() {
   const confirmed = data.filter(s => s.status === 'confirmed');
   const suggested = data.filter(s => s.status === 'suggested')
     .sort((a, b) => (a.confidence === b.confidence ? 0 : a.confidence === 'high' ? -1 : 1));
-  const monthly = confirmed.reduce((s, x) => s + x.amount * (PER_MONTH[x.frequency] || 1), 0);
+  const monthly = [...confirmed, ...bills].reduce((s, x) => s + x.amount * (PER_MONTH[x.frequency] || 1), 0);
   const currency = data[0]?.currency || 'CAD';
 
   async function act(sub, action) {
@@ -30,7 +37,8 @@ export default function Subscriptions() {
     try {
       if (action === 'confirm') await api.confirmSubscription(sub.id);
       else await api.dismissSubscription(sub.id);
-      setData(await api.subscriptions());
+      const subs = await api.subscriptions();
+      setData(d => ({ ...d, subs }));
     } catch (e) {
       notify('Something went wrong', e.message);
     } finally {
@@ -44,8 +52,28 @@ export default function Subscriptions() {
         <Text style={styles.kicker}>Confirmed recurring</Text>
         <Text style={styles.total}>{money(monthly, currency)}<Text style={styles.per}> / month</Text></Text>
         <Text style={styles.muted}>
-          {confirmed.length} confirmed · {suggested.length} waiting for you to check
+          {confirmed.length + bills.length} confirmed · {suggested.length} waiting for you to check
         </Text>
+      </Card>
+
+      <SectionTitle right={
+        <Pressable onPress={() => router.push('/bill/new')} hitSlop={10}><Text style={styles.link}>+ Add</Text></Pressable>
+      }>Repeating bills</SectionTitle>
+      <Card style={{ paddingVertical: space.sm }}>
+        {bills.length === 0 ? (
+          <Text style={[styles.muted, { marginVertical: space.sm }]}>
+            Add bills your card doesn't show, like rent. The app adds them to your spending on the day.
+          </Text>
+        ) : bills.map((b, i) => (
+          <Pressable key={b.id} onPress={() => router.push(`/bill/${b.id}`)} style={({ pressed }) => [styles.confirmedRow, i < bills.length - 1 && styles.border, pressed && { opacity: 0.6 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.name}>{b.name}</Text>
+              <Text style={styles.muted}>{FREQ[b.frequency]} · next {shortDate(b.next_date)}</Text>
+            </View>
+            <Text style={styles.amount}>{money(b.amount)}</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.faint} style={{ marginLeft: 4 }} />
+          </Pressable>
+        ))}
       </Card>
 
       {suggested.length > 0 ? <SectionTitle>Is this recurring?</SectionTitle> : null}
@@ -83,7 +111,7 @@ export default function Subscriptions() {
         </Card>
       ) : null}
 
-      {data.length === 0 ? (
+      {data.length === 0 && bills.length === 0 ? (
         <Empty icon="repeat-outline" title="Nothing recurring yet" message="Once a charge repeats a couple of times, it shows up here." />
       ) : null}
     </ScrollView>
@@ -92,6 +120,7 @@ export default function Subscriptions() {
 
 const makeStyles = colors => StyleSheet.create({
   page: { padding: space.lg, paddingTop: space.xs, paddingBottom: 40 },
+  link: { color: colors.primary, fontWeight: '600', fontSize: 15 },
   kicker: { fontSize: 14, color: colors.muted, fontWeight: '500' },
   total: { fontSize: 32, fontWeight: '800', color: colors.text, marginVertical: 2, fontVariant: ['tabular-nums'] },
   per: { fontSize: 16, fontWeight: '500', color: colors.muted },

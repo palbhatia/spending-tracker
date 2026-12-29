@@ -8,6 +8,10 @@ const { makeCategorizer, recategorizeAll, merchantKey, labelFor } = require('./c
 const plaidApi = require('./plaid');
 const { refreshSubscriptions } = require('./subscriptions');
 const { categorizeWithAI } = require('./ai');
+const { planImport, runImport } = require('./imports');
+const { StatementError } = require('./statement-parser');
+const { addDueBills, dueDate } = require('./bills');
+const phone = require('./phone-log');
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -39,6 +43,7 @@ function createApp({ db, plaid = null, userId = 1 }) {
   recategorizeAll(db, userId);
   const app = express();
   app.use(cors());
+  app.use('/api/imports', express.json({ limit: '15mb' })); // statement files are bigger than normal requests
   app.use(express.json());
 
   // No login yet. The app says which profile it's using with an "X-Profile" header
@@ -88,6 +93,7 @@ function createApp({ db, plaid = null, userId = 1 }) {
       excluded_reason: t.excluded ? t.excluded_reason : null,
       pending: !!t.pending,
       source: t.source,
+      origin: t.origin || null,         // 'phone' | 'statement' | 'bill', or null
       payment_method: t.payment_method,
       account: a ? { id: a.account_id, name: a.name, mask: a.mask, type: a.type, subtype: a.subtype } : null,
       note: t.note,
@@ -163,9 +169,146 @@ function createApp({ db, plaid = null, userId = 1 }) {
       FROM accounts a JOIN plaid_items i ON i.item_id = a.item_id WHERE a.user_id = ?`).all(req.userId));
   });
 
+  // ---------- Uploading a statement ----------
+
+  const fileFrom = body => {
+    if (!body?.content_base64) throw new HttpError(400, 'content_base64 is required');
+    return Buffer.from(String(body.content_base64), 'base64');
+  };
+
+  // Look at a file without saving anything.
+  app.post('/api/imports/preview', (req, res) => {
+    addDueBills(db, req.userId);
+    const { txs, warnings, bank } = planImport(db, req.userId, fileFrom(req.body), { flip: !!req.body.flip });
+    const cats = categoryMap(req.userId);
+    res.json({
+      bank, warnings,
+      rows: txs.map(t => {
+        const c = cats.get(t.category_id);
+        return {
+          index: t.index, date: t.date, amount: dollars(t.amount_cents), currency: t.currency, label: labelFor(t),
+          description: t.description, category: c ? { id: c.id, name: c.name, icon: c.icon, color: c.color } : null,
+          needs_review: !!t.needs_review, excluded_reason: t.excluded_reason, duplicate: t.duplicate || null,
+        };
+      }),
+    });
+  });
+
+  app.post('/api/imports', (req, res) => {
+    const b = req.body || {};
+    const list = v => (Array.isArray(v) ? v : []);
+    res.status(201).json(runImport(db, req.userId, fileFrom(b), {
+      filename: b.filename, flip: !!b.flip, skip: list(b.skip), include: list(b.include),
+    }));
+  });
+
+  app.get('/api/imports', (req, res) => {
+    res.json(db.prepare(`SELECT i.id, i.filename, i.first_date, i.last_date, i.created_at,
+        (SELECT COUNT(*) FROM transactions t WHERE t.import_id = i.id) AS count
+      FROM imports i WHERE i.user_id = ? ORDER BY i.id DESC`).all(req.userId));
+  });
+
+  // Undo an upload: removes only what that file added.
+  app.delete('/api/imports/:id', (req, res) => {
+    const i = db.prepare('SELECT id FROM imports WHERE id = ? AND user_id = ?').get(Number(req.params.id), req.userId);
+    if (!i) throw new HttpError(404, 'Upload not found');
+    const removed = transaction(db, () => {
+      const r = db.prepare('DELETE FROM transactions WHERE import_id = ? AND user_id = ?').run(i.id, req.userId);
+      db.prepare('DELETE FROM imports WHERE id = ?').run(i.id);
+      return Number(r.changes);
+    });
+    recategorizeAll(db, req.userId);
+    res.json({ removed });
+  });
+
+  // ---------- Purchases logged by the phone (Shortcuts app) ----------
+
+  const phoneInfo = req => {
+    const host = phone.lanAddress();
+    return {
+      path: `/log/${phone.phoneKey(db, req.userId)}`,
+      url: host ? `http://${host}:${req.socket.localPort}/log/${phone.phoneKey(db, req.userId)}` : null,
+      recent: db.prepare('SELECT id, outcome, detail, kind, created_ms FROM phone_log WHERE user_id = ? ORDER BY id DESC LIMIT 10').all(req.userId),
+    };
+  };
+  app.get('/api/phone-log', (req, res) => res.json(phoneInfo(req)));
+  app.post('/api/phone-log/reset', (req, res) => { phone.resetPhoneKey(db, req.userId); res.json(phoneInfo(req)); });
+
+  // The secret address the Shortcut sends to. Opening it in a browser just says it works.
+  app.get('/log/:key', (req, res) => {
+    const u = phone.userForKey(db, req.params.key);
+    if (!u) throw new HttpError(404, 'This address isn\'t valid any more. Copy the new one from the app.');
+    res.type('text/plain').send('It works! Your phone can reach Spending Tracker. Now finish the Shortcut in the Shortcuts app.');
+  });
+  app.post('/log/:key', express.urlencoded({ extended: false }), (req, res) => {
+    const u = phone.userForKey(db, req.params.key);
+    if (!u) throw new HttpError(404, 'This address isn\'t valid any more. Copy the new one from the app.');
+    ensureUser(db, u.id);
+    res.json(phone.logPhonePurchase(db, u.id, req.body || {}));
+  });
+
+  // ---------- Repeating bills ----------
+
+  const shapeBill = b => ({
+    id: b.id, name: b.name, amount: dollars(b.amount_cents), category_id: b.category_id, frequency: b.frequency,
+    start_date: b.start_date, next_date: dueDate(b, b.next_index),
+  });
+  const getBill = (uid, id) => {
+    const b = db.prepare('SELECT * FROM recurring_bills WHERE id = ? AND user_id = ?').get(Number(id), uid);
+    if (!b) throw new HttpError(404, 'Bill not found');
+    return b;
+  };
+  const readBill = (uid, b) => {
+    const name = String(b.name || '').trim().slice(0, 60);
+    if (!name) throw new HttpError(400, 'Give the bill a name');
+    const amount_cents = toCents(b.amount);
+    if (amount_cents <= 0) throw new HttpError(400, 'The amount must be more than zero');
+    if (!['weekly', 'biweekly', 'monthly', 'yearly'].includes(b.frequency)) throw new HttpError(400, 'Pick how often it repeats');
+    const date = String(b.next_date || '');
+    if (!DATE_RE.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+      throw new HttpError(400, 'The date must look like 2026-12-01');
+    }
+    const oldest = new Date(Date.now() - 366 * 864e5).toISOString().slice(0, 10);
+    if (date < oldest) throw new HttpError(400, 'The date can be at most a year ago');
+    if (b.category_id != null) getCategory(uid, b.category_id);
+    return { name, amount_cents, frequency: b.frequency, date, category_id: b.category_id ?? null };
+  };
+
+  app.get('/api/bills', (req, res) => {
+    addDueBills(db, req.userId);
+    res.json(db.prepare('SELECT * FROM recurring_bills WHERE user_id = ?').all(req.userId).map(shapeBill)
+      .sort((a, b) => a.next_date.localeCompare(b.next_date)));
+  });
+
+  app.post('/api/bills', (req, res) => {
+    const b = readBill(req.userId, req.body || {});
+    const r = db.prepare('INSERT INTO recurring_bills (user_id, name, amount_cents, category_id, frequency, start_date) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(req.userId, b.name, b.amount_cents, b.category_id, b.frequency, b.date);
+    addDueBills(db, req.userId);
+    res.status(201).json(shapeBill(getBill(req.userId, r.lastInsertRowid)));
+  });
+
+  // Changes only affect future ones. Bills already added stay as they were.
+  app.patch('/api/bills/:id', (req, res) => {
+    const old = getBill(req.userId, req.params.id);
+    const now = shapeBill(old);
+    const b = readBill(req.userId, { ...now, ...req.body });
+    const sameSchedule = b.date === now.next_date && b.frequency === old.frequency;
+    db.prepare('UPDATE recurring_bills SET name = ?, amount_cents = ?, category_id = ?, frequency = ?, start_date = ?, next_index = ? WHERE id = ?')
+      .run(b.name, b.amount_cents, b.category_id, b.frequency, sameSchedule ? old.start_date : b.date, sameSchedule ? old.next_index : 0, old.id);
+    addDueBills(db, req.userId);
+    res.json(shapeBill(getBill(req.userId, old.id)));
+  });
+
+  app.delete('/api/bills/:id', (req, res) => {
+    db.prepare('DELETE FROM recurring_bills WHERE id = ?').run(getBill(req.userId, req.params.id).id);
+    res.status(204).end();
+  });
+
   // ---------- Transactions ----------
 
   app.get('/api/transactions', (req, res) => {
+    addDueBills(db, req.userId);
     const { month, category_id, needs_review, include_excluded } = req.query;
     const where = ['user_id = ?'];
     const params = [req.userId];
@@ -239,7 +382,8 @@ function createApp({ db, plaid = null, userId = 1 }) {
         const label = b.label === null ? null : String(b.label).trim() || null; // empty = back to automatic
         db.prepare('UPDATE transactions SET custom_label = ? WHERE id = ?').run(label, t.id);
       }
-      if (t.source === 'manual') {
+      // Statement lines keep the bank's date, amount and text, so uploading the same dates again still spots them.
+      if (t.source === 'manual' && t.origin !== 'statement') {
         if (b.date !== undefined) {
           if (!DATE_RE.test(b.date)) throw new HttpError(400, 'date must look like 2026-11-23');
           db.prepare('UPDATE transactions SET date = ? WHERE id = ?').run(b.date, t.id);
@@ -267,6 +411,7 @@ function createApp({ db, plaid = null, userId = 1 }) {
   // ---------- Monthly summary (the dashboard) ----------
 
   app.get('/api/summary', (req, res) => {
+    addDueBills(db, req.userId);
     const month = req.query.month || currentMonth();
     if (!MONTH_RE.test(month)) throw new HttpError(400, 'month must look like 2026-11');
     const prev = previousMonth(month);
@@ -304,6 +449,7 @@ function createApp({ db, plaid = null, userId = 1 }) {
       SELECT SUM(needs_review) AS review, GROUP_CONCAT(DISTINCT currency) AS currencies
       FROM transactions WHERE user_id = ? AND excluded = 0 AND date LIKE ?`).get(req.userId, `${month}-%`);
     const subs = db.prepare(`SELECT amount_cents, frequency FROM subscriptions WHERE user_id = ? AND status = 'confirmed'`).all(req.userId);
+    const bills = db.prepare('SELECT amount_cents, frequency FROM recurring_bills WHERE user_id = ?').all(req.userId);
     const perMonth = { weekly: 52 / 12, biweekly: 26 / 12, monthly: 1, yearly: 1 / 12 };
     res.json({
       month,
@@ -313,8 +459,8 @@ function createApp({ db, plaid = null, userId = 1 }) {
       needs_review_count: extra.review || 0,
       categories,
       subscriptions: {
-        confirmed_count: subs.length,
-        estimated_monthly_cost: dollars(subs.reduce((s, x) => s + x.amount_cents * (perMonth[x.frequency] || 1), 0)),
+        confirmed_count: subs.length + bills.length,
+        estimated_monthly_cost: dollars([...subs, ...bills].reduce((s, x) => s + x.amount_cents * (perMonth[x.frequency] || 1), 0)),
       },
     });
   });
@@ -365,6 +511,7 @@ function createApp({ db, plaid = null, userId = 1 }) {
       db.prepare('UPDATE transactions SET category_id = ? WHERE category_id = ?').run(target.id, c.id);
       db.prepare('UPDATE merchant_rules SET category_id = ? WHERE category_id = ?').run(target.id, c.id);
       db.prepare('UPDATE category_mappings SET category_id = ? WHERE category_id = ?').run(target.id, c.id);
+      db.prepare('UPDATE recurring_bills SET category_id = ? WHERE category_id = ?').run(target.id, c.id);
       db.prepare('UPDATE ai_merchant_cache SET category_id = ? WHERE category_id = ?').run(target.id, c.id);
       db.prepare('DELETE FROM categories WHERE id = ?').run(c.id);
     });
@@ -459,6 +606,8 @@ function createApp({ db, plaid = null, userId = 1 }) {
   app.use((req, res) => res.status(404).json({ error: `No route for ${req.method} ${req.path}` }));
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {
+    if (err instanceof StatementError) return res.status(400).json({ error: err.message });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big. Try a shorter date range.' });
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
     if (err instanceof PlaidError) {
       const body = err.body || {};

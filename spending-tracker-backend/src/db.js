@@ -95,8 +95,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   needs_review         INTEGER NOT NULL DEFAULT 0,  -- low-confidence guess the user should check
   excluded             INTEGER NOT NULL DEFAULT 0,  -- transfers/card payments: not counted as spending
   custom_label         TEXT,              -- the user's own name for it, e.g. "Mom's birthday gift"
-  excluded_reason      TEXT,  -- 'transfer' | 'income' | 'money_in' | 'not_a_spending_account' | 'user'
-  excluded_source      TEXT,  -- 'auto' | 'user'
+  excluded_reason      TEXT,  -- 'transfer' | 'income' | 'money_in' | 'not_a_spending_account' | 'duplicate' | 'user'
+  excluded_source      TEXT,  -- 'auto' | 'user' | 'match' (same purchase already came from the bank)
   pending              INTEGER NOT NULL DEFAULT 0,
   note                 TEXT,
   created_at           TEXT NOT NULL DEFAULT (datetime('now')),
@@ -132,6 +132,42 @@ CREATE TABLE IF NOT EXISTS ai_merchant_cache (
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   PRIMARY KEY (user_id, merchant_key)
 );
+
+-- One row per uploaded bank file, so an upload can be undone.
+CREATE TABLE IF NOT EXISTS imports (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  filename    TEXT,
+  added       INTEGER NOT NULL DEFAULT 0,
+  first_date  TEXT,
+  last_date   TEXT,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Bills that repeat (rent, phone...). The app adds each one on its day.
+CREATE TABLE IF NOT EXISTS recurring_bills (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id),
+  name         TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  category_id  INTEGER REFERENCES categories(id),   -- NULL = let the app pick
+  frequency    TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'yearly')),
+  start_date   TEXT NOT NULL,                       -- every due date is counted from here
+  next_index   INTEGER NOT NULL DEFAULT 0,          -- how many due dates have been handled
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- What the phone sent lately and what the app did with it, to help when something doesn't show up.
+CREATE TABLE IF NOT EXISTS phone_log (
+  id             INTEGER PRIMARY KEY,
+  user_id        INTEGER NOT NULL REFERENCES users(id),
+  outcome        TEXT NOT NULL,        -- 'added' | 'duplicate' | 'skipped'
+  detail         TEXT,
+  transaction_id INTEGER,
+  kind           TEXT,                 -- 'tap' (Apple Pay) | 'notification'
+  fingerprint    TEXT,
+  created_ms     INTEGER NOT NULL
+);
 `;
 
 // Test-bank data and real-bank data live in separate files, so fake transactions
@@ -155,6 +191,10 @@ function migrate(db) {
   const has = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === col);
   if (!has('transactions', 'excluded_reason')) db.exec('ALTER TABLE transactions ADD COLUMN excluded_reason TEXT');
   if (!has('transactions', 'custom_label')) db.exec('ALTER TABLE transactions ADD COLUMN custom_label TEXT');
+  // Where an entry that didn't come from Plaid came from: NULL = typed in, 'phone', 'statement' or 'bill'
+  if (!has('transactions', 'origin')) db.exec('ALTER TABLE transactions ADD COLUMN origin TEXT');
+  if (!has('transactions', 'import_id')) db.exec('ALTER TABLE transactions ADD COLUMN import_id INTEGER');
+  if (!has('users', 'phone_key')) db.exec('ALTER TABLE users ADD COLUMN phone_key TEXT');
   if (!has('users', 'name')) db.exec('ALTER TABLE users ADD COLUMN name TEXT');
   if (!has('users', 'defaults_version')) db.exec('ALTER TABLE users ADD COLUMN defaults_version INTEGER NOT NULL DEFAULT 1');
 }

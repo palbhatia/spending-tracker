@@ -167,6 +167,24 @@ export default function Settings() {
       </Card>
       <Text style={styles.listHint}>Drag ≡ to change the order on your dashboard. Tap a category to rename it or change its emoji.</Text>
 
+      <SectionTitle>Add spending from any bank</SectionTitle>
+      <Card style={{ paddingVertical: 0, paddingHorizontal: 0, overflow: 'hidden' }}>
+        {[
+          ['document-text-outline', 'Upload a statement', 'A CSV, OFX or QFX file from your bank', '/import'],
+          ['phone-portrait-outline', 'Log purchases by phone', 'Your iPhone adds them as you pay', '/phone-log'],
+          ['repeat-outline', 'Repeating bills', 'Rent, phone, car payment and more', '/subscriptions'],
+        ].map(([icon, title, sub, to], i) => (
+          <Pressable key={to} onPress={() => router.navigate(to)} style={({ pressed }) => [styles.way, i > 0 && styles.wayBorder, pressed && { opacity: 0.6 }]} accessibilityRole="button">
+            <Ionicons name={icon} size={22} color={colors.primary} />
+            <View style={{ flex: 1, marginHorizontal: space.md }}>
+              <Text style={styles.bank}>{title}</Text>
+              <Text style={styles.muted}>{sub}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.faint} />
+          </Pressable>
+        ))}
+      </Card>
+
       <SectionTitle>Bank accounts</SectionTitle>
       <Card>
         {data?.health ? (
@@ -198,7 +216,7 @@ export default function Settings() {
         </View>
         <Text style={styles.hint}>
           {realBanks
-            ? 'Only connect real accounts: your Plaid Trial plan allows 10 bank connections in total, and removing one doesn’t free up a spot.'
+            ? 'If your bank won’t connect (RBC doesn’t right now), use the options above instead.\n\nOnly connect real accounts: your Plaid Trial plan allows 10 bank connections in total, and removing one doesn’t free up a spot.'
             : 'Test mode only shows fake banks. In the bank screen, log in with user_good / pass_good. “Test bank” skips the screen.'}
           {bankConnectAvailability().ok ? '' : `\n\n${bankConnectAvailability().reason}`}
         </Text>
@@ -286,6 +304,8 @@ const makeStyles = colors => StyleSheet.create({
   handle: { width: 52, height: '100%', alignItems: 'center', justifyContent: 'center', cursor: 'grab' },
   listHint: { fontSize: 13, color: colors.muted, marginTop: -4, marginBottom: space.sm, marginHorizontal: space.xs, lineHeight: 18 },
   badge: { fontSize: 12, color: colors.muted, marginRight: space.sm },
+  way: { flexDirection: 'row', alignItems: 'center', paddingVertical: space.md, paddingHorizontal: space.lg },
+  wayBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   border: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   bank: { fontSize: 15, fontWeight: '600', color: colors.text },
   muted: { fontSize: 14, color: colors.muted, marginTop: 2 },

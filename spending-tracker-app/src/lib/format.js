@@ -48,6 +48,9 @@ export function shortDate(iso) {
   return `${MONTHS[m - 1].slice(0, 3)} ${d}`;
 }
 
+// Where a transaction came from, when it wasn't Plaid
+export const ORIGINS = { phone: 'Logged by phone', statement: 'From a statement', bill: 'Repeating bill' };
+
 export function percentChange(now, before) {
   if (!before) return null;
   return Math.round(((now - before) / before) * 100);
@@ -59,5 +62,6 @@ export const EXCLUDED_REASONS = {
   money_in: 'Money coming in (deposit or e-transfer)',
   not_a_spending_account: 'On a loan or investment account',
   unmatched_refund: 'A refund with no matching purchase',
+  duplicate: 'Same purchase as one your bank reported, so it only counts once',
   user: 'You marked this as not spending',
 };

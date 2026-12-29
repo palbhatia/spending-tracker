@@ -2,13 +2,13 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CategoryBubble } from './ui';
 import { space, useColors, useStyles } from '../lib/theme';
-import { money } from '../lib/format';
+import { ORIGINS, money } from '../lib/format';
 
 export default function TransactionRow({ tx, onPress }) {
   const colors = useColors(); const styles = useStyles(makeStyles);
   const refund = tx.amount < 0;
-  const where = tx.source === 'manual'
-    ? (tx.payment_method === 'cash' ? 'Cash' : tx.payment_method === 'card' ? 'Card' : 'Added by you')
+  const where = tx.source === 'manual' && !tx.account
+    ? (ORIGINS[tx.origin] ? ORIGINS[tx.origin] : tx.payment_method === 'cash' ? 'Cash' : tx.payment_method === 'card' ? 'Card' : 'Added by you')
     : tx.account ? `${tx.account.name}${tx.account.mask ? ` ••${tx.account.mask}` : ''}` : null;
   const sub = [tx.category?.name, where].filter(Boolean).join(' · ');
 

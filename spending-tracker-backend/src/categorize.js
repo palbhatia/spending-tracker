@@ -10,6 +10,7 @@
 
 const { EXCLUDED_PLAID_CODES, CARD_PAYMENT_PATTERNS } = require('./defaults');
 const { hintFor, hintName } = require('./merchant-hints');
+const { codeFor } = require('./bank-text');
 
 // Plaid's top-level categories, used to find the primary code of a detailed one.
 const PLAID_PRIMARIES = [
@@ -64,7 +65,8 @@ function makeCategorizer(db, userId) {
     if (tx.merchant_key && rules.has(tx.merchant_key)) {
       return { category_id: rules.get(tx.merchant_key), category_source: 'rule', needs_review: 0, hint_code: null };
     }
-    const hint = hintFor(tx.merchant_name, tx.description);
+    // Statement and phone entries have no Plaid category, so they get a few extra hints (restaurants, parking...).
+    const hint = tx.origin ? codeFor(tx.merchant_name, tx.description) : hintFor(tx.merchant_name, tx.description);
     if (hint) {
       const cat = mapCode(hint);
       return { category_id: cat ?? fallback.id, category_source: 'hint', needs_review: 0, hint_code: hint };
@@ -81,7 +83,7 @@ function makeCategorizer(db, userId) {
     return {
       category_id: fallback.id,
       category_source: 'fallback',
-      needs_review: tx.source === 'plaid' ? 1 : 0,
+      needs_review: tx.source === 'plaid' || tx.origin ? 1 : 0,
       hint_code: null,
     };
   }
@@ -99,7 +101,7 @@ function makeCategorizer(db, userId) {
 
   // Returns why a transaction isn't counted as spending, or null if it is spending.
   function exclusionReason(tx) {
-    if (tx.source === 'manual') return null; // whatever the user typed in counts
+    if (tx.source === 'manual' && tx.origin !== 'statement') return null; // whatever the user typed in counts
 
     // Only chequing/savings ("depository") and credit card accounts count. A loan or investment
     // account just mirrors money moving from your chequing account, so counting it would double up.
@@ -179,7 +181,7 @@ function recategorizeAll(db, userId) {
     const key = merchantKey(labelFor({ ...tx, custom_label: null }), null);
     if (key && key !== tx.merchant_key) { updKey.run(key, tx.id); tx.merchant_key = key; }
     let excluded = tx.excluded;
-    if (tx.excluded_source !== 'user') {
+    if (!['user', 'match'].includes(tx.excluded_source)) {
       const reason = exclusionReason(tx);
       excluded = reason ? 1 : 0;
       if (excluded !== tx.excluded || reason !== tx.excluded_reason) updExcl.run(excluded, reason, tx.id);
